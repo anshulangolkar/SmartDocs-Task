@@ -30,18 +30,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 @NoArgsConstructor
 public class Invoice {
 
-    // =========================================
-    // PRIMARY KEY
-    // =========================================
-
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
-
-
-    // =========================================
-    // VENDOR INFORMATION
-    // =========================================
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "vendor_id")
@@ -53,11 +44,6 @@ public class Invoice {
     @Column(name = "gstin_on_invoice", length = 15)
     private String gstinOnInvoice;
 
-
-    // =========================================
-    // USER INFORMATION
-    // =========================================
-
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "uploaded_by", nullable = false)
     private User uploadedBy;
@@ -65,11 +51,6 @@ public class Invoice {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "reviewed_by")
     private User reviewedBy;
-
-
-    // =========================================
-    // INVOICE DETAILS
-    // =========================================
 
     @Column(name = "invoice_number", length = 100)
     private String invoiceNumber;
@@ -95,11 +76,6 @@ public class Invoice {
     @Column(name = "total_amount", precision = 15, scale = 2)
     private BigDecimal totalAmount;
 
-
-    // =========================================
-    // UPLOADED DOCUMENT INFORMATION
-    // =========================================
-
     @Column(name = "original_file_name", nullable = false, length = 255)
     private String originalFileName;
 
@@ -115,11 +91,6 @@ public class Invoice {
     @Column(name = "file_hash", length = 64)
     private String fileHash;
 
-
-    // =========================================
-    // AI EXTRACTION AND VALIDATION
-    // =========================================
-
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "ai_extracted_data", columnDefinition = "jsonb")
     private JsonNode aiExtractedData;
@@ -130,11 +101,6 @@ public class Invoice {
 
     @Column(name = "extraction_model", length = 100)
     private String extractionModel;
-
-
-    // =========================================
-    // STATUS INFORMATION
-    // =========================================
 
     @Enumerated(EnumType.STRING)
     @Column(name = "processing_status", nullable = false, length = 30)
@@ -152,18 +118,8 @@ public class Invoice {
     @Column(name = "payment_status", nullable = false, length = 10)
     private PaymentStatus paymentStatus = PaymentStatus.UNPAID;
 
-
-    // =========================================
-    // PAYMENT INFORMATION
-    // =========================================
-
     @Column(name = "payment_date")
     private LocalDate paymentDate;
-
-
-    // =========================================
-    // DUPLICATE AND REVISION RELATIONSHIPS
-    // =========================================
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "duplicate_of_invoice_id")
@@ -173,11 +129,6 @@ public class Invoice {
     @JoinColumn(name = "revised_from_invoice_id")
     private Invoice revisedFromInvoice;
 
-
-    // =========================================
-    // INVOICE LINE ITEMS
-    // =========================================
-
     @OneToMany(
             mappedBy = "invoice",
             cascade = CascadeType.ALL,
@@ -185,11 +136,6 @@ public class Invoice {
     )
     @OrderBy("lineNumber ASC")
     private List<InvoiceLineItem> lineItems = new ArrayList<>();
-
-
-    // =========================================
-    // TIMESTAMPS
-    // =========================================
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
@@ -205,19 +151,10 @@ public class Invoice {
     @Column(name = "reviewed_at")
     private Instant reviewedAt;
 
-
-    // =========================================
-    // OPTIMISTIC LOCKING
-    // =========================================
-
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
 
-
-    // =========================================
-    // HELPER METHODS
-    // =========================================
 
     public void addLineItem(InvoiceLineItem lineItem) {
         lineItems.add(lineItem);
