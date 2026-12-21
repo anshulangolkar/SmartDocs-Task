@@ -1,4 +1,4 @@
-package com.invoice.invoice_manager.service;
+package com.invoice.invoice_manager.aws.service;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -17,7 +17,7 @@ public class S3StorageService {
 
     private final S3Client s3Client;
 
-    @Value("${aws.s3.bucket}")
+    @Value("${AWS_S3_BUCKET}")
     private String bucketName;
 
     public String uploadFile(

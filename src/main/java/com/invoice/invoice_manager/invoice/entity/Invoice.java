@@ -76,6 +76,17 @@ public class Invoice {
     @Column(name = "total_amount", precision = 15, scale = 2)
     private BigDecimal totalAmount;
 
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "source_document_id", nullable = false)
+    private UploadedDocument sourceDocument;
+
+    @Column(name = "source_page_start")
+    private Integer sourcePageStart;
+
+    @Column(name = "source_page_end")
+    private Integer sourcePageEnd;
+
+    /*
     @Column(name = "original_file_name", nullable = false, length = 255)
     private String originalFileName;
 
@@ -90,6 +101,7 @@ public class Invoice {
 
     @Column(name = "file_hash", length = 64)
     private String fileHash;
+     */
 
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "ai_extracted_data", columnDefinition = "jsonb")
@@ -118,7 +130,7 @@ public class Invoice {
     @Column(name = "payment_status", nullable = false, length = 10)
     private PaymentStatus paymentStatus = PaymentStatus.UNPAID;
 
-    @Column(name = "payment_date")
+    @Column(name = "payment_date", nullable = true, unique = false)
     private LocalDate paymentDate;
 
     @ManyToOne(fetch = FetchType.LAZY)

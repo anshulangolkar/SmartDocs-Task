@@ -1,4 +1,4 @@
-package com.invoice.invoice_manager.user.dto;
+package com.invoice.invoice_manager.user.dto.request;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -9,7 +9,7 @@ import lombok.Setter;
 @Getter
 @Setter
 @NoArgsConstructor
-public class UserLogin {
+public class UserLoginRequest {
 
     @Email(message = "Enter a valid email")
     @NotBlank

@@ -2,7 +2,7 @@ package com.invoice.invoice_manager.user.service;
 
 import com.invoice.invoice_manager.exception.AuthenticationException;
 import com.invoice.invoice_manager.exception.ExceptionMessages;
-import com.invoice.invoice_manager.user.dto.UserLogin;
+import com.invoice.invoice_manager.user.dto.request.UserLoginRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -16,7 +16,7 @@ public class UserAuthService {
 
     private final AuthenticationManager authenticationManager;
 
-    public Boolean login(UserLogin request){
+    public Boolean login(UserLoginRequest request){
 
         Authentication authentication = null;
 

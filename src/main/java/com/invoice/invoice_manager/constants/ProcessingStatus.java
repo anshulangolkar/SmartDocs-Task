@@ -4,5 +4,6 @@ public enum ProcessingStatus {
     UPLOADED,
     PROCESSING,
     COMPLETED,
-    FAILED
+    FAILED,
+    AWAITING_CONFIRMATION
 }
