@@ -29,14 +29,18 @@ public class InvoiceUploadController {
     )
     public ResponseEntity<InvoiceUploadResponse> uploadInvoices(
             @RequestParam("files") List<MultipartFile> files,
-            Authentication authentication
-    ) {
+            Authentication authentication) {
 
         User uploadedBy = (User) authentication.getPrincipal();
 
         InvoiceUploadResponse response =
-                invoiceUploadService.uploadInvoices(files, uploadedBy);
+                invoiceUploadService.uploadInvoices(
+                        files,
+                        uploadedBy
+                );
 
-        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        return ResponseEntity
+                .status(HttpStatus.CREATED)
+                .body(response);
     }
 }

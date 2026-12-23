@@ -56,5 +56,13 @@ public class UploadedDocument {
     @Column(name = "extraction_data", columnDefinition = "jsonb")
     private JsonNode extractionData;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "validation_results", columnDefinition = "jsonb")
+    private JsonNode validationResults;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "confirmation_results", columnDefinition = "jsonb")
+    private JsonNode confirmationResults;
+
 
 }

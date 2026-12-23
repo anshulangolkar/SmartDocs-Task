@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -38,6 +39,13 @@ public class GeminiInvoiceExtractionService {
         this.model = model;
     }
 
+    private static final Set<String> SUPPORTED_MIME_TYPES =
+            Set.of(
+                    "application/pdf",
+                    "image/jpeg",
+                    "image/png"
+            );
+
 
     public InvoiceExtractionResponseDto extractInvoices(
             Path filePath,
@@ -50,10 +58,10 @@ public class GeminiInvoiceExtractionService {
         }
 
         if (mimeType == null ||
-                !"application/pdf".equalsIgnoreCase(mimeType)) {
+                !SUPPORTED_MIME_TYPES.contains(mimeType)) {
 
             throw new IllegalArgumentException(
-                    "Only PDF files are supported"
+                    "Unsupported invoice file type: " + mimeType
             );
         }
 
@@ -312,6 +320,36 @@ public class GeminiInvoiceExtractionService {
             15. If no invoice is present, return an empty invoices array.
             16. Do not treat purchase orders, quotations, delivery notes,
                 or payment receipts as invoices.
+            17. Vendor name must represent the supplier or issuer of the invoice,
+                not the customer, buyer, or bill-to party.    
+            18. Extract the vendor name exactly as printed on the invoice.
+                Do not replace it with a registered company name or infer it
+                from other information.    
+            19. Do not consider GSTIN mandatory for identifying an invoice.
+                Extract it only when explicitly available.
+            20. If the document is an image rather than a PDF, extract the
+                invoice information normally. Page numbers are not applicable
+                to individual images, so return null for source page fields.
+            21. Extract the supplier or issuer name, not the customer,
+                   buyer, bill-to party or recipient name.   
+            22. Extract the supplier name exactly as printed on the invoice.
+                   Do not replace it with an assumed registered company name.
+                
+            23. GSTIN is optional. Extract it only when it is visibly
+                   present on the invoice. Otherwise return null.
+                
+            24. When processing a PDF, identify the page range occupied
+                   by each invoice. Page numbering starts at 1.
+                
+            25. When processing a JPEG or PNG image, return null for
+                   sourcePageStart and sourcePageEnd.
+                
+            26. If the uploaded document contains no invoice, return
+                   an empty invoices array. Do not treat this as an
+                   extraction error.
+                
+            27. Do not combine separate invoices into a single invoice.
+                   Each invoice must be represented as an independent object.
 
             For each invoice, extract:
 

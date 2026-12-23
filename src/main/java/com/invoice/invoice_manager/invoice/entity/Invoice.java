@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -86,23 +87,6 @@ public class Invoice {
     @Column(name = "source_page_end")
     private Integer sourcePageEnd;
 
-    /*
-    @Column(name = "original_file_name", nullable = false, length = 255)
-    private String originalFileName;
-
-    @Column(name = "s3_object_key", nullable = false, unique = true, length = 500)
-    private String s3ObjectKey;
-
-    @Column(name = "content_type", nullable = false, length = 100)
-    private String contentType;
-
-    @Column(name = "file_size", nullable = false)
-    private Long fileSize;
-
-    @Column(name = "file_hash", length = 64)
-    private String fileHash;
-     */
-
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "ai_extracted_data", columnDefinition = "jsonb")
     private JsonNode aiExtractedData;
@@ -167,6 +151,9 @@ public class Invoice {
     @Column(name = "version", nullable = false)
     private Long version;
 
+    @Column(name = "extraction_index")
+    private Integer extractionIndex;
+
 
     public void addLineItem(InvoiceLineItem lineItem) {
         lineItems.add(lineItem);
@@ -177,4 +164,15 @@ public class Invoice {
         lineItems.remove(lineItem);
         lineItem.setInvoice(null);
     }
+
+    private String normalizeVendorName(String vendorName) {
+
+    if (vendorName == null || vendorName.isBlank()) {
+        return null;
+    }
+
+    return vendorName.trim()
+            .replaceAll("\\s+", " ")
+            .toUpperCase(Locale.ROOT);
+}
 }

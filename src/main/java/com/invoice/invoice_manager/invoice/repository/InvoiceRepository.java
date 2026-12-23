@@ -38,4 +38,11 @@ public interface InvoiceRepository extends JpaRepository<Invoice, UUID> {
             @Param("invoiceNumber") String invoiceNumber
     );
 
+    List<Invoice> findByNormalizedInvoiceNumber(String invoiceNumber);
+
+    List<Invoice> findBySourceDocumentId(UUID documentId);
+
+
+
+
 }

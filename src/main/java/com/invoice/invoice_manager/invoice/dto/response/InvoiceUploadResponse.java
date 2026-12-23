@@ -8,15 +8,17 @@ import lombok.Getter;
 import java.util.List;
 import java.util.UUID;
 
+
 @Getter
 @Builder
 public class InvoiceUploadResponse {
 
     private UUID batchId;
     private String message;
-    private Integer totalFiles;
-    private List<InvoiceProcessingResponseDto> documents;
-    private Integer totalInvoicesExtracted;
-    private List<InvoiceReviewDto> invoices;
 
+    private Integer totalFiles;
+    private Integer totalInvoicesExtracted;
+
+    private List<InvoiceProcessingResponseDto> documents;
 }
+

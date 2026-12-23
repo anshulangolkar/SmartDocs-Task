@@ -6,11 +6,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.invoice.invoice_manager.aws.service.S3StorageService;
 import com.invoice.invoice_manager.constants.ProcessingStatus;
 
+import com.invoice.invoice_manager.exception.AccessDeniedException;
 import com.invoice.invoice_manager.gemini.service.GeminiInvoiceExtractionService;
 import com.invoice.invoice_manager.invoice.dto.extraction.ExtractedInvoiceDto;
 import com.invoice.invoice_manager.invoice.dto.processing.response.*;
 import com.invoice.invoice_manager.invoice.dto.extraction.InvoiceExtractionResponseDto;
 import com.invoice.invoice_manager.invoice.dto.response.InvoiceUploadResponse;
+import com.invoice.invoice_manager.invoice.dto.validation.InvoiceDocumentValidationDto;
+import com.invoice.invoice_manager.invoice.dto.validation.InvoiceValidationResultDto;
 import com.invoice.invoice_manager.invoice.entity.Invoice;
 import com.invoice.invoice_manager.invoice.entity.UploadedDocument;
 import com.invoice.invoice_manager.invoice.repository.InvoiceRepository;
@@ -18,397 +21,337 @@ import com.invoice.invoice_manager.invoice.repository.UploadedDocumentRepository
 
 import com.invoice.invoice_manager.user.entity.User;
 
+import com.invoice.invoice_manager.vendor.dto.VendorMatchDto;
+import com.invoice.invoice_manager.vendor.service.VendorMatchingService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-@Slf4j
+
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class InvoiceProcessingService {
 
-    private final UploadedDocumentRepository documentRepository;
+    private final UploadedDocumentRepository uploadedDocumentRepository;
     private final S3StorageService s3StorageService;
-    private final GeminiInvoiceExtractionService geminiService;
+    private final GeminiInvoiceExtractionService geminiInvoiceExtractionService;
     private final InvoiceDuplicateDetectionService duplicateDetectionService;
     private final ObjectMapper objectMapper;
-    private final InvoicePersistenceService persistenceService;
-    private final InvoiceRepository invoiceRepository;
+    private final InvoiceValidationService invoiceValidationService;
+    private final VendorMatchingService vendorMatchingService;
 
-
-    public InvoiceProcessingResponseDto processDocument(
-            UUID documentId,
-            User currentUser
-    ) {
-
-        UploadedDocument document =
-                documentRepository.findById(documentId)
-                        .orElseThrow(() ->
-                                new IllegalArgumentException(
-                                        "Uploaded document not found"
-                                )
-                        );
-
-        validateOwnership(document, currentUser);
-
-        if (document.getProcessingStatus() != ProcessingStatus.UPLOADED) {
-            throw new IllegalStateException(
-                    "Document cannot be processed in its current status"
-            );
-        }
-
-        // Mark document as processing.
-        document.setProcessingStatus(ProcessingStatus.PROCESSING);
-        documentRepository.saveAndFlush(document);
-
-        Path tempFile = null;
-
-        try {
-
-            // 1. Download original document from S3.
-            byte[] fileBytes =
-                    s3StorageService.downloadFile(
-                            document.getS3ObjectKey()
-                    );
-
-            if (fileBytes == null || fileBytes.length == 0) {
-                throw new IllegalStateException(
-                        "Downloaded document is empty"
-                );
-            }
-
-            // 2. Create temporary local file.
-            String extension = getExtension(
-                    document.getOriginalFileName()
-            );
-
-            tempFile = Files.createTempFile(
-                    "invoice-",
-                    extension
-            );
-
-            Files.write(tempFile, fileBytes);
-
-            // 3. Extract invoice details using Gemini.
-            InvoiceExtractionResponseDto extraction =
-                    geminiService.extractInvoices(
-                            tempFile,
-                            document.getContentType()
-                    );
-
-            if (extraction == null ||
-                    extraction.getInvoices() == null ||
-                    extraction.getInvoices().isEmpty()) {
-
-                throw new IllegalStateException(
-                        "No invoices could be extracted from the document"
-                );
-            }
-
-            // 4. Save extraction response as JSONB.
-            document.setExtractionData(
-                    objectMapper.valueToTree(extraction)
-            );
-
-            documentRepository.saveAndFlush(document);
-
-            // 5. Check for potential duplicates.
-            List<InvoiceReviewDto> reviewResults =
-                    new ArrayList<>();
-
-            List<ExtractedInvoiceDto> extractedInvoices =
-                    extraction.getInvoices();
-
-            for (int i = 0; i < extractedInvoices.size(); i++) {
-
-                ExtractedInvoiceDto extracted =
-                        extractedInvoices.get(i);
-
-                List<ExistingInvoiceSummaryDto> candidates =
-                        duplicateDetectionService
-                                .findPotentialDuplicates(extracted);
-
-                reviewResults.add(
-                        InvoiceReviewDto.builder()
-                                .extractionIndex(i)
-                                .newInvoice(extracted)
-                                .potentialDuplicate(!candidates.isEmpty())
-                                .existingInvoices(candidates)
-                                .build()
-                );
-            }
-
-            // 6. Mark processing as completed.
-            // The accountant still needs to confirm the extracted invoices.
-            document.setProcessingStatus(
-                    ProcessingStatus.AWAITING_CONFIRMATION
-            );
-
-            documentRepository.save(document);
-
-            // 7. Return extraction and duplicate information.
-            return InvoiceProcessingResponseDto.builder()
-                    .documentId(document.getId())
-                    .message(
-                            "Invoice extraction completed. " +
-                                    "User confirmation required."
-                    )
-                    .totalInvoicesExtracted(extractedInvoices.size())
-                    .invoices(reviewResults)
-                    .build();
-
-        } catch (Exception exception) {
-
-            document.setProcessingStatus(ProcessingStatus.FAILED);
-            documentRepository.save(document);
-
-            log.error(
-                    "Invoice processing failed for document {}",
-                    documentId,
-                    exception
-            );
-
-            throw new IllegalStateException(
-                    "Failed to process uploaded invoice document",
-                    exception
-            );
-
-        } finally {
-
-            if (tempFile != null) {
-                try {
-                    Files.deleteIfExists(tempFile);
-                } catch (Exception cleanupException) {
-                    log.warn(
-                            "Could not delete temporary invoice file",
-                            cleanupException
-                    );
-                }
-            }
-        }
-    }
+    // Keep your existing dependencies required by confirmInvoices()
+    // and its helper methods.
 
     public InvoiceUploadResponse processDocuments(
             UUID batchId,
             List<UUID> documentIds,
-            User currentUser
-    ) {
+            User currentUser) {
 
-        List<InvoiceProcessingResponseDto> processingResponses =
+        List<InvoiceProcessingResponseDto> documentResponses =
                 new ArrayList<>();
+
+        int totalInvoicesExtracted = 0;
 
         for (UUID documentId : documentIds) {
 
+            // processDocument handles its own exception and returns FAILED.
+            // Therefore, one failure does not stop the remaining documents.
             InvoiceProcessingResponseDto response =
                     processDocument(documentId, currentUser);
 
-            processingResponses.add(response);
+            documentResponses.add(response);
+
+            totalInvoicesExtracted +=
+                    response.getTotalInvoicesExtracted();
         }
 
-        // Build the combined response for the complete upload batch.
         return InvoiceUploadResponse.builder()
                 .batchId(batchId)
-                .message("Files uploaded and processed successfully")
+                .message("Invoice documents processed")
                 .totalFiles(documentIds.size())
-                .documents(processingResponses)
-                .totalInvoicesExtracted(
-                        processingResponses.stream()
-                                .mapToInt(
-                                        InvoiceProcessingResponseDto::getTotalInvoicesExtracted
-                                )
-                                .sum()
-                )
+                .totalInvoicesExtracted(totalInvoicesExtracted)
+                .documents(documentResponses)
                 .build();
     }
 
-
-
-
-    @Transactional
-    public InvoiceConfirmationResponseDto confirmInvoices(
+    public InvoiceProcessingResponseDto processDocument(
             UUID documentId,
-            InvoiceConfirmationRequestDto request,
             User currentUser) {
 
-        UploadedDocument document =
-                documentRepository.findById(documentId)
-                        .orElseThrow(() ->
-                                new IllegalArgumentException(
-                                        "Uploaded document not found"
-                                )
-                        );
+        UploadedDocument document = null;
+        Path tempFile = null;
 
-        validateOwnership(document, currentUser);
-
-        if (document.getProcessingStatus()
-                != ProcessingStatus.AWAITING_CONFIRMATION) {
-
-            throw new IllegalStateException(
-                    "Document is not awaiting confirmation"
-            );
-        }
-
-        if (document.getExtractionData() == null) {
-            throw new IllegalStateException(
-                    "Invoice extraction data not found"
-            );
-        }
+        boolean processingStarted = false;
 
         try {
 
-            // 1. Retrieve the original Gemini extraction result
-            InvoiceExtractionResponseDto extraction =
-                    objectMapper.treeToValue(
-                            document.getExtractionData(),
-                            InvoiceExtractionResponseDto.class
+            // 1. Load document with batch and uploader.
+            document = uploadedDocumentRepository
+                    .findByIdWithBatchAndUploader(documentId)
+                    .orElseThrow(() ->
+                            new IllegalArgumentException(
+                                    "Uploaded document not found: " + documentId
+                            )
                     );
 
-            List<ExtractedInvoiceDto> extractedInvoices =
-                    extraction.getInvoices();
+            // 2. Validate ownership.
+            validateOwnership(document, currentUser);
 
-            List<InvoiceDecisionDto> decisions =
-                    request.getDecisions();
+            // 3. Validate processing status.
+            ProcessingStatus currentStatus =
+                    document.getProcessingStatus();
 
-            if (decisions == null ||
-                    decisions.size() != extractedInvoices.size()) {
+            if (currentStatus != ProcessingStatus.UPLOADED &&
+                    currentStatus != ProcessingStatus.FAILED) {
 
-                throw new IllegalArgumentException(
-                        "A decision is required for every extracted invoice"
+                throw new IllegalStateException(
+                        "Document cannot be processed. Current status: "
+                                + currentStatus
                 );
             }
 
-            // 2. Validate indices and prevent duplicate decisions
-            boolean[] processed =
-                    new boolean[extractedInvoices.size()];
+            // 4. Mark document as PROCESSING.
+            document.setProcessingStatus(ProcessingStatus.PROCESSING);
+            uploadedDocumentRepository.saveAndFlush(document);
 
-            for (InvoiceDecisionDto decision : decisions) {
+            processingStarted = true;
 
-                Integer index = decision.getExtractionIndex();
+            InvoiceExtractionResponseDto extractionResponse;
 
-                if (index == null ||
-                        index < 0 ||
-                        index >= extractedInvoices.size()) {
+            // 5. Reuse extraction JSON if it was already saved.
+            if (document.getExtractionData() != null) {
 
-                    throw new IllegalArgumentException(
-                            "Invalid extraction index"
-                    );
-                }
+                log.info(
+                        "Reusing saved extraction data for document {}",
+                        documentId
+                );
 
-                if (processed[index]) {
-                    throw new IllegalArgumentException(
-                            "Duplicate decision for extraction index: " + index
-                    );
-                }
+                extractionResponse = objectMapper.treeToValue(
+                        document.getExtractionData(),
+                        InvoiceExtractionResponseDto.class
+                );
 
-                if (decision.getDecision() == null) {
-                    throw new IllegalArgumentException(
-                            "Decision is required for extraction index: " + index
-                    );
-                }
+            } else {
 
-                processed[index] = true;
-            }
-
-            // 3. Process each accountant decision
-            List<UUID> savedInvoiceIds = new ArrayList<>();
-
-            int duplicateCount = 0;
-            int skippedCount = 0;
-
-            for (InvoiceDecisionDto decision : decisions) {
-
-                ExtractedInvoiceDto extracted =
-                        extractedInvoices.get(
-                                decision.getExtractionIndex()
+                // 6. Download original document from S3.
+                byte[] fileBytes =
+                        s3StorageService.downloadFile(
+                                document.getS3ObjectKey()
                         );
 
-                switch (decision.getDecision()) {
+                if (fileBytes == null || fileBytes.length == 0) {
+                    throw new IllegalStateException(
+                            "Downloaded document is empty"
+                    );
+                }
 
-                    case SAVE_NEW -> {
+                // 7. Create temporary file with the original extension.
+                String extension = getFileExtension(
+                        document.getOriginalFileName()
+                );
 
-                        // Recheck because another accountant might have
-                        // saved a matching invoice after extraction.
-                        List<ExistingInvoiceSummaryDto> candidates =
-                                duplicateDetectionService
-                                        .findPotentialDuplicates(extracted);
+                tempFile = Files.createTempFile(
+                        "invoice-",
+                        extension
+                );
 
-                        boolean hasCandidate = !candidates.isEmpty();
+                Files.write(tempFile, fileBytes);
 
-                        Invoice saved =
-                                persistenceService.persistInvoice(
-                                        extracted,
-                                        document,
-                                        currentUser,
-                                        null,
-                                        hasCandidate
-                                );
-
-                        savedInvoiceIds.add(saved.getId());
-                    }
-
-                    case SAVE_AS_REVISION -> {
-
-                        Invoice oldInvoice =
-                                getVerifiedCandidate(
-                                        extracted,
-                                        decision.getExistingInvoiceId()
-                                );
-
-                        Invoice saved =
-                                persistenceService.persistInvoice(
-                                        extracted,
-                                        document,
-                                        currentUser,
-                                        oldInvoice,
-                                        true
-                                );
-
-                        savedInvoiceIds.add(saved.getId());
-                    }
-
-                    case CONFIRM_DUPLICATE -> {
-
-                        // Verify that the selected old invoice is still
-                        // a valid matching candidate.
-                        getVerifiedCandidate(
-                                extracted,
-                                decision.getExistingInvoiceId()
+                // 8. Extract invoices using Gemini.
+                extractionResponse =
+                        geminiInvoiceExtractionService.extractInvoices(
+                                tempFile,
+                                document.getContentType()
                         );
 
-                        duplicateCount++;
-                    }
+                if (extractionResponse == null ||
+                        extractionResponse.getInvoices() == null) {
 
-                    case SKIP -> skippedCount++;
+                    throw new IllegalStateException(
+                            "Gemini returned an invalid extraction response"
+                    );
                 }
+
+                // 9. Persist original Gemini extraction JSON.
+                document.setExtractionData(
+                        objectMapper.valueToTree(extractionResponse)
+                );
+
+                uploadedDocumentRepository.saveAndFlush(document);
             }
 
-            // 4. Mark document processing as complete
-            document.setProcessingStatus(ProcessingStatus.COMPLETED);
+            // 10. Handle a valid response containing no invoices.
+            if (extractionResponse.getInvoices().isEmpty()) {
 
-            documentRepository.save(document);
+                InvoiceDocumentValidationDto emptyValidation =
+                        InvoiceDocumentValidationDto.builder()
+                                .totalInvoicesValidated(0)
+                                .totalErrors(0)
+                                .totalWarnings(0)
+                                .invoiceResults(List.of())
+                                .build();
 
-            return InvoiceConfirmationResponseDto.builder()
-                    .documentId(document.getId())
-                    .message("Invoice confirmation processed successfully")
-                    .savedInvoiceIds(savedInvoiceIds)
-                    .confirmedDuplicateCount(duplicateCount)
-                    .skippedCount(skippedCount)
-                    .build();
+                document.setValidationResults(
+                        objectMapper.valueToTree(emptyValidation)
+                );
 
-        } catch (JsonProcessingException exception) {
+                document.setProcessingStatus(
+                        ProcessingStatus.COMPLETED
+                );
 
-            throw new IllegalStateException(
-                    "Failed to read stored invoice extraction data",
+                uploadedDocumentRepository.saveAndFlush(document);
+
+                return buildProcessingResponse(
+                        document,
+                        "Processing completed. No invoices were detected.",
+                        List.of()
+                );
+            }
+
+            // 11. Run duplicate detection for every extracted invoice.
+            List<InvoiceReviewDto> invoiceReviews =
+                    new ArrayList<>();
+
+            List<InvoiceValidationResultDto> validationResults =
+                    new ArrayList<>();
+
+            List<ExtractedInvoiceDto> extractedInvoices =
+                    extractionResponse.getInvoices();
+
+            for (int index = 0;
+                 index < extractedInvoices.size();
+                 index++) {
+
+                ExtractedInvoiceDto extractedInvoice =
+                        extractedInvoices.get(index);
+
+                // A. Duplicate detection
+                List<ExistingInvoiceSummaryDto> existingInvoices =
+                        duplicateDetectionService.findPotentialDuplicates(
+                                document.getId(),
+                                extractedInvoice
+                        );
+
+                boolean potentialDuplicate = !existingInvoices.isEmpty();
+
+                // B. Invoice validation
+                InvoiceValidationResultDto validationResult =
+                        invoiceValidationService.validate(
+                                extractedInvoice,
+                                potentialDuplicate
+                        );
+
+                validationResults.add(validationResult);
+
+                // C. Vendor matching
+                VendorMatchDto vendorMatch =
+                        vendorMatchingService.findVendorMatch(
+                                extractedInvoice.getVendorName(),
+                                extractedInvoice.getGstin()
+                        );
+
+                // D. Build combined review response
+                invoiceReviews.add(
+                        InvoiceReviewDto.builder()
+                                .extractionIndex(index)
+                                .newInvoice(extractedInvoice)
+                                .potentialDuplicate(potentialDuplicate)
+                                .existingInvoices(existingInvoices)
+                                .reviewStatus(validationResult.getReviewStatus())
+                                .validationResult(validationResult)
+                                .vendorMatch(vendorMatch)
+                                .build()
+                );
+            }
+
+// 12. Calculate document-level validation summary.
+            InvoiceDocumentValidationDto documentValidation =
+                    buildDocumentValidation(validationResults);
+
+// 13. Store validation results separately from original extraction.
+            document.setValidationResults(
+                    objectMapper.valueToTree(documentValidation)
+            );
+
+            uploadedDocumentRepository.saveAndFlush(document);
+
+// 14. Mark document as awaiting accountant confirmation.
+            document.setProcessingStatus(
+                    ProcessingStatus.AWAITING_CONFIRMATION
+            );
+
+            uploadedDocumentRepository.saveAndFlush(document);
+
+            return buildProcessingResponse(
+                    document,
+                    "Invoice extraction and validation completed. "
+                            + "Accountant confirmation is required.",
+                    invoiceReviews
+            );
+
+        } catch (Exception exception) {
+
+            log.error(
+                    "Failed to process uploaded document: {}",
+                    documentId,
                     exception
             );
+
+            // Keep the original S3 file and any extraction JSON already saved.
+            if (document != null && processingStarted) {
+                try {
+                    document.setProcessingStatus(ProcessingStatus.FAILED);
+                    uploadedDocumentRepository.saveAndFlush(document);
+                } catch (Exception statusException) {
+                    log.error(
+                            "Could not update failed status for document {}",
+                            documentId,
+                            statusException
+                    );
+                }
+            }
+
+            return InvoiceProcessingResponseDto.builder()
+                    .documentId(documentId)
+                    .fileName(
+                            document != null
+                                    ? document.getOriginalFileName()
+                                    : null
+                    )
+                    .processingStatus(ProcessingStatus.FAILED)
+                    .message(exception.getMessage() != null
+                            ? exception.getMessage()
+                            : "Document processing failed")
+                    .totalInvoicesExtracted(0)
+                    .invoices(List.of())
+                    .build();
+
+        } finally {
+
+            // Only delete the local temporary file.
+            // Never delete the original S3 object here.
+            if (tempFile != null) {
+                try {
+                    Files.deleteIfExists(tempFile);
+                } catch (IOException exception) {
+                    log.warn(
+                            "Could not delete temporary file: {}",
+                            tempFile,
+                            exception
+                    );
+                }
+            }
         }
     }
 
@@ -416,57 +359,61 @@ public class InvoiceProcessingService {
             UploadedDocument document,
             User currentUser) {
 
-        UUID ownerId =
+        UUID documentOwnerId =
                 document.getBatch().getUploadedBy().getId();
 
-        if (!ownerId.equals(currentUser.getId())) {
-            throw new SecurityException(
+        if (!documentOwnerId.equals(currentUser.getId())) {
+            throw new AccessDeniedException(
                     "You are not authorized to process this document"
             );
         }
     }
 
-    private String getExtension(String fileName) {
+    private InvoiceProcessingResponseDto buildProcessingResponse(
+            UploadedDocument document,
+            String message,
+            List<InvoiceReviewDto> invoices) {
 
-        int index = fileName.lastIndexOf('.');
+        return InvoiceProcessingResponseDto.builder()
+                .documentId(document.getId())
+                .fileName(document.getOriginalFileName())
+                .processingStatus(document.getProcessingStatus())
+                .message(message)
+                .totalInvoicesExtracted(invoices.size())
+                .invoices(invoices)
+                .build();
+    }
 
-        if (index < 0) {
+    private String getFileExtension(String fileName) {
+
+        if (fileName == null || !fileName.contains(".")) {
             return ".tmp";
         }
 
-        return fileName.substring(index);
+        return fileName.substring(
+                fileName.lastIndexOf(".")
+        );
     }
 
-    private Invoice getVerifiedCandidate(
-            ExtractedInvoiceDto extracted,
-            UUID existingInvoiceId) {
 
-        if (existingInvoiceId == null) {
-            throw new IllegalArgumentException(
-                    "Existing invoice ID is required"
-            );
-        }
+    private InvoiceDocumentValidationDto buildDocumentValidation(
+            List<InvoiceValidationResultDto> validationResults) {
 
-        boolean isValidCandidate =
-                duplicateDetectionService
-                        .findPotentialDuplicates(extracted)
-                        .stream()
-                        .anyMatch(candidate ->
-                                candidate.getInvoiceId()
-                                        .equals(existingInvoiceId)
-                        );
+        int totalErrors = validationResults.stream()
+                .mapToInt(InvoiceValidationResultDto::getErrorCount)
+                .sum();
 
-        if (!isValidCandidate) {
-            throw new IllegalArgumentException(
-                    "Selected invoice is not a valid duplicate candidate"
-            );
-        }
+        int totalWarnings = validationResults.stream()
+                .mapToInt(InvoiceValidationResultDto::getWarningCount)
+                .sum();
 
-        return invoiceRepository.findById(existingInvoiceId)
-                .orElseThrow(() ->
-                        new IllegalArgumentException(
-                                "Existing invoice not found"
-                        )
-                );
+        return InvoiceDocumentValidationDto.builder()
+                .totalInvoicesValidated(validationResults.size())
+                .totalErrors(totalErrors)
+                .totalWarnings(totalWarnings)
+                .invoiceResults(validationResults)
+                .build();
     }
+
 }
+
